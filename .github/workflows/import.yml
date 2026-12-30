@@ -1,0 +1,29 @@
+name: Import 3D Model
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download from Google Drive
+        run: |
+          pip install gdown
+          gdown 1OX0K69QD5QSKyQF99QcxqCm4YWvZFCl5 -O lightning-mcqueen-3d-model.zip
+      - name: Push to GitHub (or Release if >100MB)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          FILE_SIZE=$(stat -c%s "lightning-mcqueen-3d-model.zip")
+          if [ "$FILE_SIZE" -gt 104857600 ]; then
+            echo "File is over 100MB. Uploading to GitHub Releases..."
+            gh release create v1.0-model "lightning-mcqueen-3d-model.zip" --title "Lightning McQueen 3D Model" --notes "Imported from Google Drive"
+          else
+            echo "File is under 100MB. Committing directly to repo..."
+            git config user.name "github-actions"
+            git config user.email "actions@github.com"
+            git add lightning-mcqueen-3d-model.zip
+            git commit -m "Add lightning-mcqueen-3d-model.zip"
+            git push
+          fi
