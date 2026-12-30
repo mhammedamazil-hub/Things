@@ -1,29 +1,50 @@
-name: Import 3D Model
-on: workflow_dispatch
+
+name: Download Google Drive Files
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
 permissions:
   contents: write
+
 jobs:
-  transfer:
+  download:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Download from Google Drive
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install gdown
+        run: pip install gdown
+
+      - name: Download first file
         run: |
-          pip install gdown
-          gdown 1OX0K69QD5QSKyQF99QcxqCm4YWvZFCl5 -O lightning-mcqueen-3d-model.zip
-      - name: Push to GitHub (or Release if >100MB)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          mkdir -p assets
+          gdown "126EQ0mHga-P_Vboydcob5LvP7PvxtJX9" -O "assets/drive-file-1" --no-cookies
+
+      - name: Download second file
         run: |
-          FILE_SIZE=$(stat -c%s "lightning-mcqueen-3d-model.zip")
-          if [ "$FILE_SIZE" -gt 104857600 ]; then
-            echo "File is over 100MB. Uploading to GitHub Releases..."
-            gh release create v1.0-model "lightning-mcqueen-3d-model.zip" --title "Lightning McQueen 3D Model" --notes "Imported from Google Drive"
-          else
-            echo "File is under 100MB. Committing directly to repo..."
-            git config user.name "github-actions"
-            git config user.email "actions@github.com"
-            git add lightning-mcqueen-3d-model.zip
-            git commit -m "Add lightning-mcqueen-3d-model.zip"
-            git push
-          fi
+          gdown "1QM9xKcSiUbTUZmVpcmGNbxYEaRbcunfT" -O "assets/drive-file-2" --no-cookies
+
+      - name: Verify downloads
+        run: |
+          test -s assets/drive-file-1
+          test -s assets/drive-file-2
+          ls -lh assets/
+
+      - name: Commit files to main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/
+          git diff --cached --quiet || git commit -m "Download Google Drive assets"
+          git push origin HEAD:main
