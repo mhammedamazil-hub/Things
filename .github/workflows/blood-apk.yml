@@ -1,0 +1,112 @@
+name: Ember browser for ARM64 tablet
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile-blood:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install LLVM 18
+        run: sudo apt-get update && sudo apt-get install -y llvm-18
+
+      - name: Get the Blood compiler
+        run: |
+          git clone https://github.com/jkindrix/blood "$HOME/blood"
+          git -C "$HOME/blood" checkout 3ceccbd
+
+      - name: Unzip Ember and compile the Blood code
+        env:
+          TRIPLE: aarch64-unknown-linux-gnu
+        run: |
+          set -e
+          curl -fsSL -o ember.zip "https://github.com/${{ github.repository }}/raw/${{ github.ref_name }}/ember-recovered.zip"
+          rm -rf project bundle && unzip -q ember.zip -d project
+          mkdir -p bundle && cp -r project/browser/. bundle/ && mkdir -p bundle/prebuilt
+          export STDLIB_PATH="$HOME/blood/stdlib"
+          export BLOOD_RUST_RUNTIME="$HOME/blood/bootstrap/libblood_runtime_blood.a"
+          SEED="$HOME/blood/bootstrap/seed"
+          retarget() { sed "s/x86_64-unknown-linux-gnu/$TRIPLE/; /^target datalayout/d" "$1" > "$2"; }
+
+          # O_TMPFILE|O_WRONLY has a different value on ARM64
+          case "$TRIPLE" in aarch64*) sed -i 's/4259841/4210689/' bundle/src/cache.blood ;; esac
+
+          # the browser
+          rm -rf work && mkdir work && cp bundle/src/*.blood work/ && cd work
+          "$SEED" build --release --no-parallel --no-cache --emit llvm-ir main.blood -o ember.ll > build.log 2>&1 || true
+          if grep -aqE 'type error|^error' build.log || [ ! -s ember.ll ]; then cat build.log; exit 1; fi
+          python3 ../bundle/tools/stackify.py ember.ll stack.ll
+          retarget stack.ll t.ll
+          opt-18 -O2 --strip-debug t.ll -o t.bc 2> opt.log || { cat opt.log; exit 1; }
+          llc-18 -O2 -relocation-model=pic -filetype=obj t.bc -o ../bundle/prebuilt/ember.o
+          cd ..
+
+          # Blood's runtime, built from its own source
+          rm -rf rt && cp -r "$HOME/blood/runtime/blood-runtime" rt && cd rt
+          "$SEED" build --release --no-parallel --no-cache --emit llvm-ir lib.blood -o rt.ll > build.log 2>&1 || true
+          [ -s rt.ll ] || { cat build.log; exit 1; }
+          python3 build_runtime.py rt.ll rtp.ll
+          retarget rtp.ll t.ll
+          llc-18 -O2 -relocation-model=pic -filetype=obj t.ll -o ../bundle/prebuilt/runtime.o 2> llc.log || { cat llc.log; exit 1; }
+          cp rt_hashmap.c ../bundle/prebuilt/
+          cat > ../bundle/prebuilt/stubs.c <<'C'
+          #include <stdio.h>
+          #include <stdlib.h>
+          /* Blood's effect handlers need libmprompt. Ember does not use them. */
+          long blood_is_active_dispatch(void) { return 0; }
+          void blood_yield_to_handler(void) { fputs("blood effects unsupported\n", stderr); abort(); }
+          C
+          cd ..
+
+          # script that finishes the build on the ARM64 machine
+          python3 - <<'PY'
+          src = open('bundle/build.sh').read()
+          start = src.index('CC="${CC:-clang-18}"')
+          end = src.index('OUT="$HERE/out"')
+          native = src[start:end].replace('clang-18', 'clang')
+          head = '#!/usr/bin/env bash\nset -euo pipefail\nHERE="$(cd "$(dirname "$0")" && pwd)"\n'
+          link = '''P="$HERE/prebuilt"
+          "$CC" -O2 -fPIC -D_GNU_SOURCE -c "$P/rt_hashmap.c" -o "$B/rt_hashmap.o"
+          "$CC" -O2 -fPIC -c "$P/stubs.c" -o "$B/stubs.o"
+          "$CC" "$P/ember.o" "${OBJS[@]}" "$P/runtime.o" "$B/rt_hashmap.o" "$B/stubs.o" -Wl,-z,muldefs -Wl,--gc-sections -s -pie -rdynamic -lm -ldl -lpthread -lX11 -lssl -lcrypto -lz -lbrotlidec -o "$HERE/ember"
+          echo "built $HERE/ember"
+          '''
+          open('bundle/install.sh', 'w').write(head + native + link)
+          PY
+          cat > bundle/install-deps-tablet.sh <<'SH'
+          #!/bin/sh
+          set -e
+          apt-get update
+          apt-get install -y clang python3 pkg-config ca-certificates fonts-noto-core fonts-dejavu-core \
+            libx11-dev libssl-dev zlib1g-dev libbrotli-dev libjpeg-dev libwebp-dev libgif-dev \
+            libfreetype-dev libharfbuzz-dev libfribidi-dev libsdl2-dev libavformat-dev libavcodec-dev \
+            libavutil-dev libswscale-dev libswresample-dev libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
+          SH
+          chmod +x bundle/*.sh
+          tar -czf ember-arm64.tar.gz -C bundle .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ember-arm64
+          path: ember-arm64.tar.gz
+
+  test-on-arm64:
+    needs: compile-blood
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ember-arm64
+
+      - name: Install libraries and link
+        run: |
+          mkdir ember && tar -xzf ember-arm64.tar.gz -C ember
+          sudo ember/install-deps-tablet.sh
+          sudo apt-get install -y xvfb xauth xdotool x11-utils ffmpeg openssl python3-pil python3-brotli python3-zstandard
+          ember/install.sh
+
+      - name: Run the tests on ARM64
+        run: cd ember && chmod +x tests/*.sh && tests/all.sh
